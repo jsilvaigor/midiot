@@ -12,22 +12,9 @@ Things that are built but have not been confirmed by hand. Remove a line once it
 - **No stuck notes.** Switch the destination, or turn MIDI out off, while holding a note.
 - **IAC bus.** If one is ever used as the destination, notes do not double or run away.
 
-## Earlier milestones
-
-- How the piano sounds, and how latency feels on the keys.
-- The Roland A-49 in Practice.
-
 ## iPad and iCloud
 
-Nothing here has run on a real iPad or against real iCloud; it was built and looked at in the simulator only.
+The app runs on a real iPad, with the Launchkey, touch and sound checked. Plays sync with the Mac through iCloud; the edge cases below are not confirmed yet.
 
-- **Mac still builds in Xcode.** The Mac target is now signed with the team instead of ad hoc. If Xcode says "No Accounts", sign in under Settings › Accounts.
-- **Install on the iPad** following `docs/IPAD.md`.
-- **Launchkey on the iPad.** Keys, pads, knobs and pad lights behave as on the Mac.
-- **Sound on the iPad.** Piano and cue sounds play; latency is acceptable; the metronome clicks.
-- **Touch keyboard.** Chords with several fingers, slides between keys, no stuck notes.
-- **iCloud, first launch.** Plays made on the Mac before this change appear on the iPad; Settings shows "Plays in iCloud: On" on both.
-- **iCloud, both ways.** A cue recorded on the iPad shows up on the Mac, and the other way round, without restarting either app.
 - **iCloud, conflict.** With the iPad offline, change the same play on both devices, then reconnect: both versions exist, one named after the other device.
 - **Stage during sync.** With the stage locked on one device, a change made on the other appears only after unlocking and going back to the list of plays.
-- **Mac sounds changed.** `Scripts/fetch-soundfonts.sh` now also installs GeneralUser GS, which the Mac uses for every sound but the piano in place of the macOS built-in set. Check cue sounds still suit.
