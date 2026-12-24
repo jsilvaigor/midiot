@@ -5,6 +5,7 @@
 //
 // In Midiot choose Settings › MIDI out › "Midiot Monitor". The window plays what arrives with
 // the sounds built into macOS, and shows each channel, the keys still held and the latest messages.
+// What happened is also printed, and kept in ~/Library/Logs/Midiot Monitor.log until the next run.
 // "Send 5,000 notes" plays into Midiot from a virtual keyboard, to see that it survives a long run.
 import AVFoundation
 import CoreMIDI
@@ -30,6 +31,26 @@ func parse(_ word: UInt32) -> (channel: Int, message: Message)? {
 
 func noteName(_ note: Int) -> String {
     ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"][note % 12] + "\(note / 12 - 1)"
+}
+
+/// Prints what matters for telling afterwards how a run went, and keeps it in a file.
+/// Single notes are left to the window. Used from the main thread only.
+final class RunLog {
+    static let path = NSHomeDirectory() + "/Library/Logs/Midiot Monitor.log"
+    private let file: FileHandle?
+    private let clock = DateFormatter()
+
+    init() {
+        clock.dateFormat = "HH:mm:ss"
+        FileManager.default.createFile(atPath: Self.path, contents: nil)
+        file = FileHandle(forWritingAtPath: Self.path)
+    }
+
+    func write(_ text: String) {
+        let line = Data("\(clock.string(from: Date()))  \(text)\n".utf8)
+        try? FileHandle.standardOutput.write(contentsOf: line)
+        try? file?.write(contentsOf: line)
+    }
 }
 
 struct Channel {
@@ -66,7 +87,15 @@ final class Monitor: ObservableObject {
     private var synth: AVAudioUnitMIDIInstrument?
     private var messageCount = 0
 
-    init(playsSound: Bool) {
+    /// Nil during `--check`.
+    private let log: RunLog?
+    /// Notes since launch by channel; unlike `channels`, "Clear" leaves them.
+    private var totals: [Int: Int] = [:]
+    /// Held keys already reported as stuck.
+    private var reported: Set<[Int]> = []
+
+    init(playsSound: Bool, log: RunLog? = nil) {
+        self.log = log
         if playsSound { startSound() }
         check(MIDIClientCreateWithBlock("Midiot Monitor" as CFString, &client) { [weak self] change in
             guard change.pointee.messageID == .msgSetupChanged else { return }
@@ -82,6 +111,55 @@ final class Monitor: ObservableObject {
         check(MIDISourceCreateWithProtocol(client, "Monitor Test Keyboard" as CFString, ._1_0, &keyboard))
         check(MIDIInputPortCreateWithProtocol(client, "In" as CFString, ._1_0, &input, receive))
         listenToMidiot()
+        if log != nil { startLogging() }
+    }
+
+    private func startLogging() {
+        log?.write(problem.map { "started with a problem: \($0)" } ?? "started, ports open")
+        // By the last part only: the prefix depends on who signs the build.
+        let isMidiot = { (app: NSRunningApplication?) in app?.bundleIdentifier?.hasSuffix(".Midiot") == true }
+        let isRunning = NSWorkspace.shared.runningApplications.contains { isMidiot($0) }
+        log?.write(isRunning ? "Midiot is running" : "Midiot is not running")
+        for (name, text) in [
+            (NSWorkspace.didLaunchApplicationNotification, "Midiot opened"),
+            (NSWorkspace.didTerminateApplicationNotification, "Midiot QUIT or crashed"),
+        ] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard isMidiot(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication) else { return }
+                self?.log?.write(text)
+            }
+        }
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.reportStuckNotes() }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.writeSummary()
+        }
+    }
+
+    private func reportStuckNotes() {
+        for (number, channel) in channels {
+            for (note, since) in channel.held where Date().timeIntervalSince(since) >= 5 {
+                if reported.insert([number, note]).inserted {
+                    log?.write("ch \(number + 1): \(noteName(note)) held for 5 s, stuck unless you are holding it")
+                }
+            }
+        }
+    }
+
+    private var heldNow: String {
+        let held = channels.sorted { $0.key < $1.key }.flatMap { number, channel in
+            channel.held.keys.sorted().map { "\(noteName($0)) on ch \(number + 1)" }
+        }
+        return held.isEmpty ? "none" : held.joined(separator: ", ")
+    }
+
+    private func writeSummary() {
+        if isSending { log?.write("closed during the run, after \(sent) of \(Self.runLength) notes") }
+        if totals.isEmpty {
+            log?.write("closed: NOTHING was received. Is Midiot Monitor chosen in Settings › MIDI out?")
+        } else {
+            let counts = totals.sorted { $0.key < $1.key }.map { "ch \($0.key + 1): \($0.value)" }
+            log?.write("closed: notes received \(counts.joined(separator: ", ")); still held: \(heldNow)")
+        }
     }
 
     private func check(_ status: OSStatus) {
@@ -125,6 +203,9 @@ final class Monitor: ObservableObject {
                 channel.held[note] = Date()
                 channel.noteOns += 1
                 noteOns += 1
+                if totals[number] == nil { log?.write("ch \(number + 1): first note, \(noteName(note))") }
+                totals[number, default: 0] += 1
+                reported.remove([number, note])
                 text = "on   \(noteName(note))  velocity \(velocity)"
             case let .noteOff(note):
                 channel.held[note] = nil
@@ -134,6 +215,7 @@ final class Monitor: ObservableObject {
                 if controller == 120 || controller == 123 { channel.held = [:] }
                 text = "controller \(controller) = \(value)"
             case let .program(program):
+                if channel.program != program { log?.write("ch \(number + 1): program \(program)") }
                 channel.program = program
                 text = "program \(program)"
             case .other:
@@ -157,13 +239,18 @@ final class Monitor: ObservableObject {
     func sendRun() {
         clear()
         isSending = true
+        log?.write("sending \(Self.runLength) notes to Midiot")
         var last: Int?
         Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
             if let note = last { self.play(0x2080_0000 | UInt32(note) << 8) }
             guard self.isSending, self.sent < Self.runLength else {
                 self.isSending = false
-                return timer.invalidate()
+                timer.invalidate()
+                // Leaves the last notes time to come back.
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.log?.write("run over: sent \(self.sent), received \(self.noteOns), still held: \(self.heldNow)")
+                }
             }
             let note = 48 + self.sent * 7 % 36
             self.play(0x2090_0050 | UInt32(note) << 8)
@@ -243,7 +330,7 @@ struct MonitorView: View {
 }
 
 struct MonitorApp: App {
-    @StateObject private var monitor = Monitor(playsSound: true)
+    @StateObject private var monitor = Monitor(playsSound: true, log: RunLog())
 
     var body: some Scene {
         Window("Midiot Monitor", id: "monitor") {
@@ -292,4 +379,9 @@ func selfCheck() -> Never {
 }
 
 if CommandLine.arguments.contains("--check") { selfCheck() }
+// Control-C closes the window the usual way, so the summary is still written.
+signal(SIGINT, SIG_IGN)
+let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+interrupt.setEventHandler { NSApplication.shared.terminate(nil) }
+interrupt.resume()
 MonitorApp.main()
