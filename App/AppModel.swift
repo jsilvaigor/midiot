@@ -110,7 +110,7 @@ final class AppModel {
         }
     }
 
-    /// - Parameter seedsStarterSongs: copy the bundled starter pieces into an empty library, once.
+    /// - Parameter seedsStarterSongs: copy the bundled starter pieces into the library, each once.
     init(store: SongStore = .standard, seedsStarterSongs: Bool = true) {
         self.store = store
         self.seedsStarterSongs = seedsStarterSongs
@@ -321,12 +321,16 @@ final class AppModel {
     }
 
     private func seedStarterSongsIfNeeded() {
-        let key = "didSeedStarterSongs"
-        guard seedsStarterSongs, songs.isEmpty, !UserDefaults.standard.bool(forKey: key),
+        guard seedsStarterSongs,
               let urls = Bundle.main.urls(forResourcesWithExtension: "musicxml", subdirectory: "Songs"), !urls.isEmpty
         else { return }
-        UserDefaults.standard.set(true, forKey: key)
-        importSongs(from: urls.sorted { $0.lastPathComponent > $1.lastPathComponent })
+        let key = "offeredStarterSongs"
+        // Before this list existed only a flag was kept, for the first three pieces.
+        let hadFirstSet = UserDefaults.standard.bool(forKey: "didSeedStarterSongs") || !songs.isEmpty
+        let offered = UserDefaults.standard.stringArray(forKey: key) ?? (hadFirstSet ? StarterSongs.firstSet : [])
+        let new = StarterSongs.toImport(from: urls, offered: offered, library: songs)
+        UserDefaults.standard.set(Set(offered).union(urls.map(StarterSongs.title)).sorted(), forKey: key)
+        if !new.isEmpty { importSongs(from: new) }
     }
 
     // MARK: Library
