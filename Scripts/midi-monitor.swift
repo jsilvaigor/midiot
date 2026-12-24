@@ -129,6 +129,8 @@ final class Monitor: ObservableObject {
                 self?.log?.write(text)
             }
         }
+        // Otherwise the system may end the app without the summary being written.
+        ProcessInfo.processInfo.disableSuddenTermination()
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.reportStuckNotes() }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.writeSummary()
@@ -136,10 +138,14 @@ final class Monitor: ObservableObject {
     }
 
     private func reportStuckNotes() {
+        for key in reported where channels[key[0]]?.held[key[1]] == nil {
+            reported.remove(key)
+            log?.write("ch \(key[0] + 1): \(noteName(key[1])) released")
+        }
         for (number, channel) in channels {
             for (note, since) in channel.held where Date().timeIntervalSince(since) >= 5 {
                 if reported.insert([number, note]).inserted {
-                    log?.write("ch \(number + 1): \(noteName(note)) held for 5 s, stuck unless you are holding it")
+                    log?.write("ch \(number + 1): \(noteName(note)) held for 5 s")
                 }
             }
         }
@@ -163,7 +169,8 @@ final class Monitor: ObservableObject {
     }
 
     private func check(_ status: OSStatus) {
-        if status != noErr { problem = "MIDI error \(status)" }
+        guard status != noErr else { return }
+        problem = status == kMIDIIDNotUnique ? "Another Midiot Monitor is open. Close one of them." : "MIDI error \(status)"
     }
 
     /// Midiot's "other apps" choice offers a port named Midiot instead of sending to ours.
@@ -205,7 +212,6 @@ final class Monitor: ObservableObject {
                 noteOns += 1
                 if totals[number] == nil { log?.write("ch \(number + 1): first note, \(noteName(note))") }
                 totals[number, default: 0] += 1
-                reported.remove([number, note])
                 text = "on   \(noteName(note))  velocity \(velocity)"
             case let .noteOff(note):
                 channel.held[note] = nil
@@ -379,9 +385,12 @@ func selfCheck() -> Never {
 }
 
 if CommandLine.arguments.contains("--check") { selfCheck() }
-// Control-C closes the window the usual way, so the summary is still written.
-signal(SIGINT, SIG_IGN)
-let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-interrupt.setEventHandler { NSApplication.shared.terminate(nil) }
-interrupt.resume()
+// Control-C, closing the Terminal tab and `kill` all quit the usual way, so the summary is still written.
+let interrupts = [SIGINT, SIGHUP, SIGTERM].map { number in
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler { NSApplication.shared.terminate(nil) }
+    source.resume()
+    return source
+}
 MonitorApp.main()
