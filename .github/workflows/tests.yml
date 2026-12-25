@@ -15,9 +15,8 @@ concurrency:
 jobs:
   package:
     name: MidiotKit
-    # The app needs Xcode 27, but the package builds with 26. GitHub's `xcode-27` image never
-    # got a machine when this was set up (December 2026).
-    runs-on: macos-26
+    # The only GitHub image with Xcode 27.
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
